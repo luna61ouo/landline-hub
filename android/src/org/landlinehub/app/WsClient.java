@@ -10,6 +10,8 @@ import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.util.Base64;
 
+import javax.net.ssl.HttpsURLConnection;
+import javax.net.ssl.SSLSocket;
 import javax.net.ssl.SSLSocketFactory;
 
 /** Minimal WebSocket client (Android has none built in; no Gradle dependency wanted):
@@ -21,6 +23,8 @@ final class WsClient {
         void onClosed(String why);
     }
 
+    private static final long MAX_FRAME = 1 << 20;   // the hub never sends more than 1 MB at once
+
     private final Socket sock;
     private final OutputStream out;
     private final DataInputStream in;
@@ -31,7 +35,19 @@ final class WsClient {
         URI u = URI.create(httpUrl);
         boolean tls = "https".equals(u.getScheme());
         int port = u.getPort() > 0 ? u.getPort() : (tls ? 443 : 80);
-        sock = tls ? SSLSocketFactory.getDefault().createSocket(u.getHost(), port) : new Socket(u.getHost(), port);
+        if (tls) {
+            // A raw SSLSocket checks the certificate chain but NOT that it was issued
+            // for this host; without this check any valid certificate would do.
+            SSLSocket ss = (SSLSocket) SSLSocketFactory.getDefault().createSocket(u.getHost(), port);
+            ss.startHandshake();
+            if (!HttpsURLConnection.getDefaultHostnameVerifier().verify(u.getHost(), ss.getSession())) {
+                try { ss.close(); } catch (IOException ignored) {}
+                throw new IOException("certificate does not match " + u.getHost());
+            }
+            sock = ss;
+        } else {
+            sock = new Socket(u.getHost(), port);
+        }
         sock.setTcpNoDelay(true);
         out = sock.getOutputStream();
         in = new DataInputStream(new BufferedInputStream(sock.getInputStream()));
@@ -89,6 +105,7 @@ final class WsClient {
                 long len = b1 & 0x7F;
                 if (len == 126) len = in.readUnsignedShort();
                 else if (len == 127) len = in.readLong();
+                if (len < 0 || len > MAX_FRAME) throw new IOException("frame too large");
                 byte[] mask = null;
                 if ((b1 & 0x80) != 0) { mask = new byte[4]; in.readFully(mask); }
                 byte[] p = new byte[(int) len];

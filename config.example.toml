@@ -6,6 +6,9 @@ port = 8910
 data_dir = "data"           # paired clients and call history
 max_call_sec = 3600
 
+[limits]
+agent_calls_per_hour = 20   # programs (agent role) may place at most this many calls per hour
+
 [gateway]
 kind = "sip"                # "sip": the gateway forwards incoming calls as SIP right away
                             # "ht813": Grandstream HT813 (ring detection via syslog, answer on demand)
@@ -13,6 +16,10 @@ host = "192.168.1.20"       # gateway IP; only this address may send us SIP
 port = 5062                 # gateway SIP port (HT813 FXO port = 5062)
 inbound_sip_port = 5090     # where the gateway forwards incoming calls to
 rtp_ports = "40100-40199"
+# kind = "ht813" only:
+# admin_password_file = "ht813-password"      # chmod 600
+# admin_scheme = "https"                      # recommended; see docs/ht813-setup.md
+# admin_cert_sha256 = "AB:CD:..."
 
 [numbers]
 policy = "tw"               # number rules: tw = Taiwan

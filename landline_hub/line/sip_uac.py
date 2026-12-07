@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import re
+import socket
 import time
 
 from .rtp import RtpStream
@@ -60,9 +61,11 @@ class OutboundSip:
     # -- transport --
     async def _open(self) -> None:
         loop = asyncio.get_running_loop()
+        # only the gateway may answer us: replies, BYEs and audio from anywhere else are dropped
+        self.peer_ip = socket.gethostbyname(self.host)
         self.sip_t, _ = await loop.create_datagram_endpoint(lambda: Datagram(self._on_sip), local_addr=("0.0.0.0", self.sip_port))
         self.sip_port = self.sip_t.get_extra_info("sockname")[1]
-        self.rtp = RtpStream(0, allowed_source=None)
+        self.rtp = RtpStream(0, allowed_source=self.peer_ip)
         self.rtp_t, _ = await loop.create_datagram_endpoint(lambda: Datagram(self.rtp.on_packet), local_addr=("0.0.0.0", 0))
         self.rtp_port = self.rtp_t.get_extra_info("sockname")[1]
 
@@ -70,13 +73,23 @@ class OutboundSip:
         self.sip_t.sendto(msg.encode(), (self.host, self.port))
 
     def _on_sip(self, data: bytes, addr) -> None:
-        start, h, _body = parse(data)
+        if addr[0] != self.peer_ip:
+            return
+        try:
+            start, h, _body = parse(data)
+        except Exception:
+            return
+        if h.get("call-id", [""])[0] != self.call_id:
+            return                                   # not our dialog
         if start.startswith("SIP/2.0"):
-            self._resp.put_nowait((int(start.split()[1]), h, _body))
+            try:
+                self._resp.put_nowait((int(start.split()[1]), h, _body))
+            except (IndexError, ValueError):
+                pass
             return
         method = start.split()[0]
         self.log("sip_in", method=method)
-        if "via" not in h or "call-id" not in h:
+        if "via" not in h:
             return
         ok = ["SIP/2.0 200 OK"] + [f"Via: {v}" for v in h.get("via", [])] + [
             f"From: {h['from'][0]}", f"To: {h['to'][0]}", f"Call-ID: {h['call-id'][0]}",
@@ -140,7 +153,7 @@ class OutboundSip:
     async def dial(self, number: str) -> bool:
         """True = the line is connected (for an analog line that does NOT mean the
         callee answered; see answer_gate).  False = see fail_reason."""
-        self.number = re.sub(r"[^\d*#+]", "", number)
+        self.number = re.sub(r"[^0-9*#+]", "", number)
         await self._open()
         uri = f"sip:{self.number}@{self.host}:{self.port}"
         auth: tuple[str, ...] = ()
@@ -185,7 +198,11 @@ class OutboundSip:
         pt = int(mm.group(2).split()[0]) if mm else 0
         self.rtp.pt = pt if pt in (0, 8) else 0
         self._send(self._req("ACK", self._remote_target, "z9hG4bK" + rand()))
-        dst = (c.group(1) if c else self.host, int(mm.group(1)) if mm else 0)
+        media_ip = c.group(1) if c else self.peer_ip
+        if media_ip != self.peer_ip:
+            self.log("sip_media_elsewhere", media=media_ip)
+        self.rtp.allowed_source = media_ip
+        dst = (media_ip, int(mm.group(1)) if mm else 0)
         self.rtp.start(self.rtp_t, dst)
         self.log("sip_connected", pt=self.rtp.pt)
         self._tasks = [asyncio.create_task(self._late_responses())]

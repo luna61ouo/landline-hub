@@ -12,10 +12,10 @@ class ClientRole(Enum):
     AGENT = "agent"       # a program (e.g. landline-agent); it brings its own approval
 
 
-# A person holding a phone can call emergency services, like with any phone.
-# A program cannot, unless the operator explicitly grants it.
+# A person holding a phone can call emergency services and abroad, like with
+# any phone.  A program cannot, unless the operator explicitly grants it.
 DEFAULT_KINDS = {
-    ClientRole.HANDSET: frozenset({Kind.REGULAR, Kind.EMERGENCY}),
+    ClientRole.HANDSET: frozenset({Kind.REGULAR, Kind.EMERGENCY, Kind.INTERNATIONAL}),
     ClientRole.AGENT: frozenset({Kind.REGULAR}),
 }
 

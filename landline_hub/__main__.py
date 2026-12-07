@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import os
 import sys
 
 from . import config as config_mod
@@ -47,6 +48,7 @@ def main(argv=None) -> int:
     cfg = config_mod.load(a.config)
     store = ClientStore(cfg.data_dir)
     if a.command == "serve":
+        os.umask(0o077)          # history, recordings and client files are for this user only
         asyncio.run(_serve(cfg))
     elif a.command == "pair":
         if not a.pair_name:

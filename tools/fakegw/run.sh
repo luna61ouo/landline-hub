@@ -1,6 +1,9 @@
 #!/bin/bash
 # Fake FXO gateway for development: auto-answers our INVITEs, plays play.wav,
 # records what it hears to rec/.  Control port 127.0.0.1:4444 (baresip ctrl_tcp).
+# DEVELOPMENT ONLY. Never run this on the machine that talks to your real
+# gateway: it records every call it gets, and its control port has no
+# authentication, so any local user could make it send SIP from this host.
 #   ./run.sh            start      ./run.sh stop     stop (container is removed)
 #   ./run.sh dial URI   make the fake gateway call the hub, e.g. sip:100@192.168.1.5:5090
 set -euo pipefail

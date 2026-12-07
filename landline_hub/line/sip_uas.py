@@ -27,7 +27,10 @@ class InboundSip:
         self.number = m.group(1) if m else None
         c = re.search(r"c=IN IP4 (\S+)", body)
         mm = re.search(r"m=audio (\d+) RTP/AVP ([\d ]+)", body)
-        self.rtp_dst = (c.group(1) if c else addr[0], int(mm.group(1)) if mm else 0)
+        # Our audio only ever goes to the gateway: a forged INVITE must not be
+        # able to point the answering person's microphone at another address.
+        self.rtp_dst = (uas.gateway_ip, int(mm.group(1)) if mm else 0)
+        self.sdp_media_ip = c.group(1) if c else None
         offered = [int(x) for x in mm.group(2).split()] if mm else [0]
         self.rtp = RtpStream(next((p for p in offered if p in (0, 8)), 0), allowed_source=uas.gateway_ip)
         self.ended = asyncio.Event()

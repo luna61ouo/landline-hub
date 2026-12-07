@@ -9,7 +9,11 @@
                                      text in:  {"type":"hangup"} | {"type":"clear"} | {"type":"dtmf","digits":"1"}
                                      text out: the same events as /v1/events for this call
   GET  /v1/status
-  GET  /v1/history                  last 50 calls
+  GET  /v1/history                  last 50 calls (a program only sees its own)
+
+The credential goes in the Authorization header only (never in the URL,
+where proxies log it).  Open streams re-check it every 15 s, so revoking a
+client also cuts its event stream and any call it is on.
 """
 from __future__ import annotations
 
@@ -28,10 +32,16 @@ LIVE_MAX_FRAMES = 10          # line -> phone: at most 10 frames (200 ms) waitin
 def build_app(hub: Hub, store: ClientStore) -> web.Application:
     app = web.Application()
 
-    def auth(request):
+    def token_of(request) -> str:
         h = request.headers.get("Authorization", "")
-        token = h[7:] if h.startswith("Bearer ") else request.query.get("token", "")
-        return store.authenticate(token)
+        return h[7:] if h.startswith("Bearer ") else ""
+
+    def auth(request):
+        return store.authenticate(token_of(request))
+
+    def still_valid(request, c) -> bool:
+        now = store.authenticate(token_of(request))
+        return now is not None and now.client_id == c.client_id
 
     def need(request):
         c = auth(request)
@@ -40,7 +50,12 @@ def build_app(hub: Hub, store: ClientStore) -> web.Application:
         return c
 
     async def pair(request):
-        body = await request.json()
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        if not isinstance(body, dict):
+            return web.json_response({"error": "body must be JSON"}, status=400)
         r = store.pair(str(body.get("code", "")))
         if r is None:
             return web.json_response({"error": "invalid_or_expired_code"}, status=403)
@@ -61,6 +76,8 @@ def build_app(hub: Hub, store: ClientStore) -> web.Application:
                     ev = await asyncio.wait_for(q.get(), timeout=15)
                     await resp.write(f"data: {json.dumps(ev, ensure_ascii=False)}\n\n".encode())
                 except asyncio.TimeoutError:
+                    if not still_valid(request, c):
+                        break                        # revoked
                     await resp.write(b": ping\n\n")
         except (ConnectionResetError, asyncio.CancelledError):
             pass
@@ -70,9 +87,14 @@ def build_app(hub: Hub, store: ClientStore) -> web.Application:
 
     async def outbound(request):
         c = need(request)
-        body = await request.json()
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        if not isinstance(body, dict):
+            return web.json_response({"ok": False, "error": "bad_request"}, status=400)
         r = await hub.outbound(c, str(body.get("number", "")), bool(body.get("answer_detection", False)))
-        status = 200 if r["ok"] else {"busy": 409, "not_permitted": 403}.get(r["error"], 400)
+        status = 200 if r["ok"] else {"busy": 409, "not_permitted": 403, "rate_limited": 429}.get(r["error"], 400)
         return web.json_response(r, status=status)
 
     async def answer(request):
@@ -121,9 +143,13 @@ def build_app(hub: Hub, store: ClientStore) -> web.Application:
                         await ws.close()
                         return
 
+        program = c.role is ClientRole.AGENT
+
         async def up():
             async for msg in ws:
                 if msg.type == WSMsgType.BINARY:
+                    if program and not hub.callee_answered(s):
+                        continue                     # nothing reaches the line during call set-up
                     hub.play(s, msg.data, live)
                 elif msg.type == WSMsgType.TEXT:
                     try:
@@ -136,9 +162,15 @@ def build_app(hub: Hub, store: ClientStore) -> web.Application:
                     elif t == "clear":
                         s.line.clear()
                     elif t == "dtmf":
+                        if program and not hub.callee_answered(s):
+                            continue
                         hub.press(s, str(cmd.get("digits", "")))
 
-        tasks = [loop.create_task(x) for x in (down(), evs(), up(), s.line.ended.wait())]
+        async def recheck():
+            while still_valid(request, c):
+                await asyncio.sleep(15)
+
+        tasks = [loop.create_task(x) for x in (down(), evs(), up(), s.line.ended.wait(), recheck())]
         try:
             await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         finally:
@@ -154,22 +186,15 @@ def build_app(hub: Hub, store: ClientStore) -> web.Application:
         return ws
 
     async def history(request):
-        need(request)
-        rows = []
-        if hub.calls_log.exists():
-            for line in hub.calls_log.read_text().splitlines()[-50:]:
-                try:
-                    rows.append(json.loads(line))
-                except ValueError:
-                    pass
-        return web.json_response(list(reversed(rows)))
+        return web.json_response(hub.history_for(need(request)))
 
     async def status(request):
-        need(request)
+        c = need(request)
         ls = hub.line_state
+        mine = lambda s: c.role is ClientRole.HANDSET or s.owner == c.client_id  # noqa: E731
         return web.json_response({"mode": hub.cfg.mode, "line": "free" if ls.__class__.__name__ == "Free" else "busy",
                                   "calls": [{"call_id": s.call_id, "direction": s.direction, "state": s.state}
-                                            for s in hub.sessions.values()]})
+                                            for s in hub.sessions.values() if mine(s)]})
 
     app.router.add_post("/v1/pair", pair)
     app.router.add_get("/v1/events", events)

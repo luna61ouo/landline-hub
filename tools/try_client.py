@@ -1,10 +1,14 @@
 """Exercise the hub API like a phone would.
 
-  python tools/try_client.py URL TOKEN dial NUMBER [SECONDS]
-  python tools/try_client.py URL TOKEN wait [SECONDS]     # wait for a call, answer it, talk
+  HUB_TOKEN=... python tools/try_client.py URL - dial NUMBER [SECONDS]
+  HUB_TOKEN=... python tools/try_client.py URL - wait [SECONDS]     # wait for a call, answer it, talk
   python tools/try_client.py URL - pair CODE
+
+The token comes from $HUB_TOKEN or from a file given as TOKEN (@path); a
+token typed on the command line would be visible to every user via ps.
 """
 import asyncio
+import os
 import json
 import math
 import struct
@@ -41,6 +45,12 @@ async def talk(s, url, token, call_id, seconds):
 
 async def main():
     url, token, cmd = sys.argv[1], sys.argv[2], sys.argv[3]
+    if token.startswith("@"):
+        token = open(token[1:]).read().strip()
+    elif token == "-":
+        token = os.environ.get("HUB_TOKEN", "")
+    else:
+        sys.exit("pass the token as @file or in $HUB_TOKEN with '-', not on the command line")
     h = {"Authorization": f"Bearer {token}"}
     async with aiohttp.ClientSession() as s:
         if cmd == "pair":

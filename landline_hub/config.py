@@ -20,6 +20,8 @@ class GatewayConf:
     rtp_ports: range = range(40100, 40200, 2)
     syslog_port: int = 5520   # ht813 only
     admin_password_file: str | None = None   # ht813 only
+    admin_scheme: str = "http"                # ht813 only: "https" once the HT813 web UI is set to HTTPS
+    admin_cert_sha256: str | None = None      # ht813 + https: pin the HT813's self-signed certificate
 
 
 @dataclass(frozen=True)
@@ -68,7 +70,11 @@ def load(path: str | Path) -> Config:
         rtp_ports=_range(gw.get("rtp_ports", "40100-40199")),
         syslog_port=int(gw.get("syslog_port", 5520)),
         admin_password_file=gw.get("admin_password_file"),
+        admin_scheme=gw.get("admin_scheme", "http"),
+        admin_cert_sha256=gw.get("admin_cert_sha256"),
     )
+    if gateway.admin_scheme not in ("http", "https"):
+        raise ValueError("[gateway].admin_scheme must be 'http' or 'https'")
     pol_name = raw.get("numbers", {}).get("policy", "tw")
     if pol_name not in POLICIES:
         raise ValueError(f"unknown number policy {pol_name!r}; available: {sorted(POLICIES)}")

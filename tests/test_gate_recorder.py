@@ -9,7 +9,7 @@ from landline_hub.line.answer_gate import AnswerGate, RATE
 from landline_hub.line.gate_recorder import GateRecorder, TAIL_SEC
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from test_answer_gate import ringback, silence, voice  # noqa: E402
+from tests.test_answer_gate import ringback, silence, voice  # noqa: E402
 import gate_replay  # noqa: E402
 
 

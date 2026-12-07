@@ -7,6 +7,7 @@ made by a domain function; this module only performs the I/O.
 from __future__ import annotations
 
 import asyncio
+import os
 import json
 import secrets
 import time
@@ -83,8 +84,11 @@ class Hub:
         self.sessions: dict[str, Session] = {}
         self.sip_server: SipServer | None = None
         self.gateway = None            # gateway adapter (generic SIP or HT813)
-        cfg.data_dir.mkdir(parents=True, exist_ok=True)
+        cfg.data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if cfg.data_dir.stat().st_mode & 0o077:
+            os.chmod(cfg.data_dir, 0o700)      # paired clients, call history, recordings
         self.calls_log = cfg.data_dir / "calls.jsonl"
+        self._agent_dials: dict[str, list[float]] = {}   # client id -> recent outbound times
 
     # ------------------------------------------------------------ lifecycle
     async def start(self) -> None:
@@ -128,8 +132,22 @@ class Hub:
             out.append(ev)
         return out
 
+    def history_for(self, c: Client, limit: int = 50) -> list[dict]:
+        """People with a phone see the household's calls; a program sees its own."""
+        rows = []
+        if self.calls_log.exists():
+            for line in self.calls_log.read_text().splitlines()[-500:]:
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                if c.role is ClientRole.HANDSET or r.get("owner") == c.client_id:
+                    rows.append(r)
+        return list(reversed(rows[-limit:]))
+
     def _record(self, s: Session) -> None:
-        with self.calls_log.open("a") as f:
+        fd = os.open(self.calls_log, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        with os.fdopen(fd, "a") as f:
             f.write(json.dumps({"call_id": s.call_id, "direction": s.direction, "number": s.number,
                                 "owner": s.owner, "started": s.started, "ended": time.time(),
                                 "result": s.end_reason}) + "\n")
@@ -146,6 +164,25 @@ class Hub:
         self.line_state = ownership.release(self.line_state, owner)
 
     # ------------------------------------------------------------ outbound
+    def _rate_ok(self, client: Client) -> bool:
+        """Programs get a ceiling on calls per hour (people with a phone do not)."""
+        if client.role is not ClientRole.AGENT:
+            return True
+        limit = int(self.cfg.extra.get("limits", {}).get("agent_calls_per_hour", 20))
+        now = time.time()
+        recent = [t for t in self._agent_dials.get(client.client_id, []) if now - t < 3600]
+        if len(recent) >= limit:
+            self._agent_dials[client.client_id] = recent
+            return False
+        self._agent_dials[client.client_id] = recent + [now]
+        return True
+
+    def callee_answered(self, s: Session) -> bool:
+        """As far as the hub can tell.  Until then nothing a program sends may reach
+        the line: extra digits during call set-up can be taken by the exchange as
+        more of the number being dialled."""
+        return s.state == "connected" and (s.gate is None or s.gate.open)
+
     async def outbound(self, client: Client, raw_number: str, answer_detection: bool) -> dict:
         parsed = self.cfg.policy.parse(raw_number)
         if isinstance(parsed, Rejected):
@@ -153,6 +190,10 @@ class Hub:
         assert isinstance(parsed, DialNumber)
         if not may_dial(client, parsed):
             return {"ok": False, "error": "not_permitted", "detail": f"{client.role.value} may not dial {parsed.kind.value} numbers"}
+        if client.role is ClientRole.AGENT:
+            answer_detection = True          # see callee_answered()
+        if not self._rate_ok(client):
+            return {"ok": False, "error": "rate_limited", "detail": "too many calls this hour ([limits].agent_calls_per_hour)"}
         call_id = new_id()
         if not self.claim(f"call:{call_id}", "outbound"):
             return {"ok": False, "error": "busy"}
@@ -300,7 +341,7 @@ class Hub:
         s.line.play(pcm8)
 
     def press(self, s: Session, digits: str) -> None:
-        digits = "".join(c for c in digits if c in "0123456789*#wW")
+        digits = "".join(c for c in digits if c in "0123456789*#wW")[:32]
         s.line.play(dtmf.tones(digits, 8000))
 
     async def hangup(self, client: Client, call_id: str) -> dict:

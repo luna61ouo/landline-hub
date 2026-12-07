@@ -17,9 +17,12 @@ Pitfalls learned on the device (firmware 1.0.17.x):
 from __future__ import annotations
 
 import base64
+import hashlib
+import http.client
 import http.cookiejar
 import json
 import re
+import ssl
 import threading
 import time
 import urllib.parse
@@ -71,12 +74,44 @@ class _Form(HTMLParser):
         return out
 
 
+class _PinnedHTTPS(urllib.request.HTTPSHandler):
+    """HTTPS to a device with a self-signed certificate: trust exactly the
+    certificate whose SHA-256 the operator pinned, nothing else."""
+
+    def __init__(self, pin: str):
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE           # replaced by the pin check below
+        super().__init__(context=ctx)
+        self.pin = pin.replace(":", "").lower()
+
+    def https_open(self, req):
+        pin = self.pin
+
+        class Conn(http.client.HTTPSConnection):
+            def connect(self):
+                super().connect()
+                der = self.sock.getpeercert(binary_form=True)
+                if hashlib.sha256(der).hexdigest() != pin:
+                    self.sock.close()
+                    raise ssl.SSLError("HT813 certificate does not match [gateway].admin_cert_sha256")
+        return self.do_open(Conn, req, context=self._context)
+
+
 class HT813:
-    def __init__(self, host: str, password: str):
-        self.base = f"http://{host}"
+    def __init__(self, host: str, password: str, scheme: str = "http", cert_sha256: str | None = None):
+        """scheme "http" is the HT813 default: the admin password then crosses the
+        LAN in the clear every few minutes.  Prefer HTTPS with a pinned
+        certificate, or a cable / VLAN only the hub shares with the HT813."""
+        self.base = f"{scheme}://{host}"
         self._pw = password
         self.cj = http.cookiejar.CookieJar()
-        self.op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self.cj))
+        handlers = [urllib.request.HTTPCookieProcessor(self.cj)]
+        if scheme == "https":
+            if not cert_sha256:
+                raise ValueError("admin_scheme = 'https' needs admin_cert_sha256 (the HT813 certificate is self-signed)")
+            handlers.append(_PinnedHTTPS(cert_sha256))
+        self.op = urllib.request.build_opener(*handlers)
         self.logged_at = 0.0
         self.lock = threading.RLock()
 

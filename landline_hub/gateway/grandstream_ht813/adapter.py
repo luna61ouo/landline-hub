@@ -57,7 +57,11 @@ class Ht813Gateway:
         if ctl is None:
             if not g.admin_password_file:
                 raise ValueError("[gateway].admin_password_file is required for kind = 'ht813'")
-            ctl = HT813(g.host, Path(g.admin_password_file).expanduser().read_text().strip())
+            pw = Path(g.admin_password_file).expanduser()
+            if pw.stat().st_mode & 0o077:
+                pw.chmod(0o600)
+                hub.log("ht813_password_file_mode_fixed", path=str(pw))
+            ctl = HT813(g.host, pw.read_text().strip(), scheme=g.admin_scheme, cert_sha256=g.admin_cert_sha256)
         self.ctl = ctl
         self.state: incoming.State = incoming.Idle()
         self.by_ring: dict[str, object] = {}       # incoming-domain call id -> hub session

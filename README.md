@@ -89,10 +89,12 @@ landline-hub grant   -c config.toml NAME --kind emergency          # see below
 
 What each role may dial:
 
-| | regular numbers | emergency (110, 119, …) | premium-rate |
-|---|---|---|---|
-| **handset** (a person) | ✅ | ✅ – it is a telephone | ❌ |
-| **agent** (a program) | ✅ | ❌ unless granted | ❌ |
+| | regular numbers | emergency (110, 119, …) | international (00…, 01x) | premium-rate |
+|---|---|---|---|---|
+| **handset** (a person) | ✅ | ✅ – it is a telephone | ✅ | ❌ |
+| **agent** (a program) | ✅ | ❌ unless granted | ❌ unless granted | ❌ |
+
+Programs also get at most `[limits] agent_calls_per_hour` calls (default 20), always use pick-up detection, and nothing they send – audio or key presses – reaches the line before the callee answers.
 
 The line belongs to one client at a time: a second call while the line is busy gets `409`.
 
@@ -133,9 +135,22 @@ The first install from a computer may need a confirmation on the phone (some ven
 ## Safety
 
 - **No toll fraud.** A caller's key presses can only pick an extension or "keep waiting / operator". There is no code path from an incoming call to an outside line, and a test drives the attendant with 500 rounds of random key storms to show it.
-- **Programs can't dial emergency or premium numbers** unless you grant it by name. Numbers are normalised first, so `110#`, `(110)` and `+886 110` are all recognised as 110.
+- **Programs can't dial emergency, international or premium numbers** unless you grant it by name. Numbers are normalised first, so `110#`, `(110)` and `+886 110` are all recognised as 110; only ASCII digits are ever dialled (full-width digits are folded, other scripts are refused).
 - **A paired phone is a telephone.** It can call anything a normal phone can, emergency numbers included – on purpose. If an AI on the same machine can operate one of your phones (for example over adb), that path does not go through any approval; block it on the AI's side.
+- **Credentials**: one per client, only their hash is stored, sent in the `Authorization` header only. Revoking a client also cuts its open event stream and any call it is on within 15 s. The hub runs with umask 077, so its data is readable by its own user only.
+- **SIP**: the hub only accepts SIP and audio from the gateway's address, matches every message to its own call, and sends audio only to the gateway – a forged SIP message cannot hang up a call, redirect its audio or listen in.
 - The hub listens on localhost by default. Don't expose it to the internet without TLS and a VPN or proxy in front.
+
+### ⚠️ The gateway trusts an IP address
+
+The hub's rules only bind callers that go **through** the hub. The gateway itself decides who may make it dial by looking at the sender's IP address (HT813: P743 + P747), so **any program on the hub's machine** – and, if P743 is off, any device on your LAN – can send the gateway an INVITE directly and dial anything, emergency and international numbers included. Close that path at the gateway and on the machine:
+
+1. **Restrict dialling on the gateway** (HT813: FXO dial plan) to the numbers you actually call; block `00`/`01x` international prefixes and `0204`/`0209` premium numbers.
+2. **Keep the gateway and the hub on a segment nothing else can reach** – a direct cable or a VLAN – so spoofed SIP cannot reach either.
+3. **Let only the hub's account reach the gateway**, e.g. run the hub as its own user and add a firewall rule such as nftables `meta skuid != landline-hub ip daddr <gateway> udp dport 5062 drop` (same for TCP 80/443 to its web UI). Never run an AI, or `tools/fakegw`, as that user.
+4. **Use HTTPS for the gateway's web UI** (`[gateway] admin_scheme = "https"` and `admin_cert_sha256`): over plain HTTP the hub sends the admin password across the LAN every few minutes.
+
+See [docs/ht813-setup.md](docs/ht813-setup.md).
 
 ## Known limitations
 

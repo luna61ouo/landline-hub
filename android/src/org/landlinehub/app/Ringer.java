@@ -119,7 +119,7 @@ final class Ringer {
         Intent full = new Intent(c, IncomingActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_USER_ACTION);
         PendingIntent fullPi = PendingIntent.getActivity(c, 1, full, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         PendingIntent mutePi = PendingIntent.getBroadcast(c, 2,
-                new Intent(c, BootReceiver.class).setAction(BootReceiver.ACTION_MUTE), PendingIntent.FLAG_IMMUTABLE);
+                new Intent(c, MuteReceiver.class).setAction(MuteReceiver.ACTION_MUTE), PendingIntent.FLAG_IMMUTABLE);
         int rings = e.optInt("rings", 0);
         Notification n = new Notification.Builder(c, CH_INCOMING)
                 .setSmallIcon(R.drawable.ic_launcher)

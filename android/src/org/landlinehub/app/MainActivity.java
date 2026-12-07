@@ -66,8 +66,16 @@ public class MainActivity extends Activity {
 
     @Override protected void onNewIntent(Intent i) { super.onNewIntent(i); takeIntent(i); }
 
+    private String preUrl, preCode;
+
+    /** Any app can start this activity with any extras, so an intent never pairs by
+     *  itself: it only fills in the form, the person presses the button, and an
+     *  existing pairing is never replaced this way. */
     private void takeIntent(Intent i) {
-        if (i != null && i.hasExtra("url") && i.hasExtra("code")) pair(i.getStringExtra("url"), i.getStringExtra("code"));
+        if (i == null || !i.hasExtra("url") || !i.hasExtra("code") || Config.paired(this)) return;
+        preUrl = i.getStringExtra("url");
+        preCode = i.getStringExtra("code");
+        render();
     }
 
     // ------------------------------------------------------------------ shell
@@ -318,6 +326,8 @@ public class MainActivity extends Activity {
         root.addView(t);
         EditText url = new EditText(this); url.setHint(T.s("pair_url")); url.setInputType(InputType.TYPE_TEXT_VARIATION_URI);
         EditText code = new EditText(this); code.setHint(T.s("pair_code"));
+        if (preUrl != null) url.setText(preUrl);
+        if (preCode != null) code.setText(preCode);
         root.addView(url); root.addView(code);
         Button go = button(T.s("pair_go"), ACCENT);
         go.setOnClickListener(x -> pair(url.getText().toString().trim(), code.getText().toString().trim()));
